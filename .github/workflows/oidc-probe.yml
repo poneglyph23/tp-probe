@@ -79,3 +79,35 @@ jobs:
             fi
           done < /tmp/roles.txt
           rm -f /tmp/oidc.jwt
+
+      - name: Cross-implementation check — HashiCorp Vault JWT auth
+        run: |
+          set -uo pipefail
+          VV=1.18.3
+          curl -sLo /tmp/vault.zip "https://releases.hashicorp.com/vault/${VV}/vault_${VV}_linux_amd64.zip"
+          unzip -o -q /tmp/vault.zip -d /tmp/vaultbin
+          export PATH="/tmp/vaultbin:$PATH"
+          vault server -dev -dev-root-token-id=root -dev-listen-address=127.0.0.1:8200 >/tmp/vault.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8200/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
+          export VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root
+          vault auth enable jwt >/dev/null
+          vault write auth/jwt/config \
+            oidc_discovery_url="https://token.actions.githubusercontent.com" \
+            bound_issuer="https://token.actions.githubusercontent.com" >/dev/null
+          printf '' | vault policy write p - >/dev/null
+          # roleA: slug-based job_workflow_ref the ORIGINAL repo configured (AWS v6 analogue)
+          vault write auth/jwt/role/roleA role_type=jwt user_claim=sub bound_audiences=vault-test policies=p \
+            bound_claims='{"job_workflow_ref":"poneglyph23/tp-probe/.github/workflows/oidc-probe.yml@refs/heads/main"}' >/dev/null
+          # roleB: immutable repository_id of the ORIGINAL repo = 1475881132 (AWS v5 analogue)
+          vault write auth/jwt/role/roleB role_type=jwt user_claim=sub bound_audiences=vault-test policies=p \
+            bound_claims='{"repository_id":"1475881132"}' >/dev/null
+          TOKEN="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vault-test" | jq -r '.value')"
+          echo "VAULT roleA (job_workflow_ref, slug-based):"
+          if vault write -field=client_token auth/jwt/login role=roleA jwt="$TOKEN" >/dev/null 2>/tmp/ae; then
+            echo "  ALLOW (login succeeded) <- slug reclamation defeats this"
+          else echo "  DENY: $(head -c 140 /tmp/ae | tr '\n' ' ')"; fi
+          echo "VAULT roleB (repository_id=1475881132, immutable):"
+          if vault write -field=client_token auth/jwt/login role=roleB jwt="$TOKEN" >/dev/null 2>/tmp/be; then
+            echo "  ALLOW (login succeeded)"
+          else echo "  DENY: $(head -c 140 /tmp/be | tr '\n' ' ') <- immutable id rejects reclaimed slug"; fi
