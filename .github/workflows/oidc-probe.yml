@@ -94,7 +94,7 @@ jobs:
           vault write auth/jwt/config \
             oidc_discovery_url="https://token.actions.githubusercontent.com" \
             bound_issuer="https://token.actions.githubusercontent.com" >/dev/null
-          printf '' | vault policy write p - >/dev/null
+          echo 'path "auth/token/lookup-self" { capabilities = ["read"] }' | vault policy write p - >/dev/null
           # roleA: slug-based job_workflow_ref the ORIGINAL repo configured (AWS v6 analogue)
           vault write auth/jwt/role/roleA role_type=jwt user_claim=sub bound_audiences=vault-test policies=p \
             bound_claims='{"job_workflow_ref":"poneglyph23/tp-probe/.github/workflows/oidc-probe.yml@refs/heads/main"}' >/dev/null
