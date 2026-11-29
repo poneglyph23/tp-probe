@@ -7,10 +7,17 @@ permissions:
 jobs:
   mint:
     runs-on: ubuntu-latest
+    env:
+      AWS_REGION: us-east-1
+      RW_ROLE: "arn:aws:iam::054238436685ole/oidclab-1795908846-v7-reusable-jwr"
     steps:
-      - name: claims from inside reusable workflow
+      - name: claims + assume role pinned to THIS reusable workflow's job_workflow_ref
         run: |
           set -uo pipefail
           T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
           P=$(echo "$T" | cut -d. -f2 | tr '_-' '/+'); case $((${#P}%4)) in 2) P="$P==";; 3) P="$P=";; esac
-          echo "$P" | base64 -d | jq -c '{caller_repo:.repository, repo_id:.repository_id, sub, workflow_ref, job_workflow_ref}' | sed 's/^/CLAIMS /'
+          echo "$P" | base64 -d | jq -c '{caller_repo:.repository, sub, job_workflow_ref}' | sed 's/^/CLAIMS /'
+          OUT=$(aws sts assume-role-with-web-identity --role-arn "$RW_ROLE" --role-session-name rw --web-identity-token "$T" --duration-seconds 900 2>/tmp/e || true)
+          if echo "$OUT" | jq -e '.Credentials.AccessKeyId' >/dev/null 2>&1; then
+            echo "V7RESULT ALLOW assumed=$(echo "$OUT"|jq -r .AssumedRoleUser.Arn)"
+          else echo "V7RESULT DENY $(head -c140 /tmp/e|tr '\n' ' ')"; fi
