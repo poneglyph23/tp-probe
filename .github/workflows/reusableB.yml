@@ -1,0 +1,7 @@
+name: reusableB
+on: { workflow_call: {} }
+permissions: { id-token: write, contents: read }
+jobs:
+  mid:
+    permissions: { id-token: write, contents: read }
+    uses: poneglyph23/tp-probe/.github/workflows/reusableC.yml@main
