@@ -11,14 +11,23 @@ jobs:
       AWS_REGION: us-east-1
       RW_ROLE: "arn:aws:iam::054238436685:role/oidclab-1795908846-v7-reusable-jwr"
     steps:
-      - name: assume role pinned to this reusable workflow job_workflow_ref
+      - name: cross-repo deputy via job_workflow_ref (AWS + Vault)
         run: |
           set -uo pipefail
           T=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
           P=$(echo "$T" | cut -d. -f2 | tr '_-' '/+'); case $((${#P}%4)) in 2) P="$P==";; 3) P="$P=";; esac
           echo "$P" | base64 -d | jq -c '{caller_repo:.repository, sub, job_workflow_ref}' | sed 's/^/CLAIMS /'
           OUT=$(aws sts assume-role-with-web-identity --role-arn "$RW_ROLE" --role-session-name rw --web-identity-token "$T" --duration-seconds 900 2>/tmp/e || true)
-          if echo "$OUT" | jq -e '.Credentials.AccessKeyId' >/dev/null 2>&1; then
-            echo "V7RESULT ALLOW assumed=$(echo "$OUT" | jq -r .AssumedRoleUser.Arn)"
-          else echo "V7RESULT DENY $(head -c160 /tmp/e | tr '\n' ' ')"; fi
+          if echo "$OUT" | jq -e '.Credentials.AccessKeyId' >/dev/null 2>&1; then echo "AWS_V7 ALLOW"; else echo "AWS_V7 DENY $(head -c120 /tmp/e|tr '\n' ' ')"; fi
+          # ---- Vault cross-impl: role bound to the reusable wf job_workflow_ref ----
+          VV=1.18.3; curl -sLo /tmp/v.zip "https://releases.hashicorp.com/vault/${VV}/vault_${VV}_linux_amd64.zip"; unzip -o -q /tmp/v.zip -d /tmp/vb; export PATH=/tmp/vb:$PATH
+          vault server -dev -dev-root-token-id=root -dev-listen-address=127.0.0.1:8200 >/tmp/v.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8200/v1/sys/health >/dev/null 2>&1 && break; sleep 1; done
+          H='X-Vault-Token: root'; B=http://127.0.0.1:8200/v1
+          VT=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vault-test" | jq -r .value)
+          curl -sf -H "$H" -X POST "$B/sys/auth/jwt" -d '{"type":"jwt"}' >/dev/null
+          curl -sf -H "$H" -X POST "$B/auth/jwt/config" -d '{"oidc_discovery_url":"https://token.actions.githubusercontent.com","bound_issuer":"https://token.actions.githubusercontent.com"}' >/dev/null
+          curl -sf -H "$H" -X POST "$B/auth/jwt/role/rw" -d '{"role_type":"jwt","user_claim":"sub","bound_audiences":["vault-test"],"policies":["default"],"bound_claims":{"job_workflow_ref":"poneglyph23/tp-probe/.github/workflows/reusable.yml@refs/heads/main"}}' >/dev/null
+          C=$(curl -s -o /tmp/vr -w '%{http_code}' -X POST "$B/auth/jwt/login" -d "{\"role\":\"rw\",\"jwt\":\"$VT\"}")
+          if [ "$C" = 200 ]; then echo "VAULT_V7 ALLOW token=$(jq -r '.auth.client_token[0:8]' /tmp/vr)"; else echo "VAULT_V7 DENY $(jq -rc .errors /tmp/vr)"; fi
 
